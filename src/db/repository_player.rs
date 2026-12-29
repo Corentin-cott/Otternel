@@ -1,5 +1,5 @@
 use colored::Colorize;
-use log::{debug, warn};
+use log::{debug, info, warn};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
@@ -56,13 +56,20 @@ impl Database {
         Ok(())
     }
 
-    /// Finds a Minecraft player by `playername`, creating it (via the Mojang
-    /// API) if it does not exist. Returns the player record id.
+    /// Finds a Minecraft player by `playername`. If the name is unknown, its
+    /// UUID is resolved via the Mojang API: a player already registered with
+    /// that UUID has been renamed, so their `playername` is updated; otherwise
+    /// the player is created. Returns the player record id.
     pub fn add_and_get_minecraft_player_id(
         &self,
         username: &str,
     ) -> Result<String, Box<dyn std::error::Error>> {
-        let filter = format!("playername='{}'", username);
+        let platform_id = self
+            .get_platform_id_by_name("minecraft")?
+            .ok_or("No 'minecraft' platform found in PocketBase")?;
+
+        // Names are only unique within a platform (a Steam player can share it)
+        let filter = format!("platform='{}' && playername='{}'", platform_id, username);
         if let Some(p) = self.find_first("players", &filter)? {
             if let Some(id) = p.get("id").and_then(|v| v.as_str()) {
                 return Ok(id.to_string());
@@ -91,9 +98,19 @@ impl Database {
                 }
             };
 
-        let platform_id = self
-            .get_platform_id_by_name("minecraft")?
-            .ok_or("No 'minecraft' platform found in PocketBase")?;
+        // Same account under a new name: rename the player instead of duplicating it
+        let filter = format!("platform='{}' && account_id='{}'", platform_id, account_id);
+        if let Some(p) = self.find_first("players", &filter)? {
+            if let Some(id) = p.get("id").and_then(|v| v.as_str()) {
+                self.update_record("players", id, &json!({ "playername": resp.name }))?;
+                info!(
+                    "Minecraft player {} renamed to {}",
+                    p.get("playername").and_then(|v| v.as_str()).unwrap_or_default().yellow().bold(),
+                    resp.name.green().bold()
+                );
+                return Ok(id.to_string());
+            }
+        }
 
         let now = chrono::Utc::now().to_rfc3339();
         let body = json!({
@@ -162,7 +179,9 @@ impl Database {
         let now = chrono::Utc::now().to_rfc3339();
         let body = json!({
             "platform": platform_id,
-            "account_id": resp.id,
+            // Not `resp.id`: Minetools returns it without dashes, so the lookup
+            // above would never match it again
+            "account_id": player_uuid,
             "playername": resp.name,
             "first_connected_at": now,
             "last_connected_at": now,
