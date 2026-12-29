@@ -43,7 +43,7 @@ pub fn read_world(pokemon_dir: &Path) -> anyhow::Result<CobblemonWorld> {
 
     // Party first: `add_pokemon` keeps the first occurrence
     for (store, location) in [("playerpartystore", PokemonLocation::Party), ("pcstore", PokemonLocation::Pc)] {
-        for (player_uuid, path) in list_store_files(&pokemon_dir.join(store))? {
+        for (player_uuid, path) in list_player_files(&pokemon_dir.join(store), "dat")? {
             world.files += 1;
 
             let mut warnings = Vec::new();
@@ -87,8 +87,9 @@ impl CobblemonWorld {
     }
 }
 
-/// Lists `<xx>/<uuid>.dat`, ignoring everything else (`.dat.old`, manual backups like `d4_back/`).
-fn list_store_files(store_dir: &Path) -> anyhow::Result<Vec<(String, PathBuf)>> {
+/// Lists `<xx>/<uuid>.<extension>`, ignoring everything else (`.dat.old`, manual backups like
+/// `d4_back/`).
+pub(super) fn list_player_files(store_dir: &Path, extension: &str) -> anyhow::Result<Vec<(String, PathBuf)>> {
     let mut files = Vec::new();
 
     for folder in std::fs::read_dir(store_dir).with_context(|| format!("cannot list {}", store_dir.display()))? {
@@ -100,7 +101,7 @@ fn list_store_files(store_dir: &Path) -> anyhow::Result<Vec<(String, PathBuf)>> 
 
         for file in std::fs::read_dir(&folder).with_context(|| format!("cannot list {}", folder.display()))? {
             let path = file?.path();
-            if path.extension().and_then(|e| e.to_str()) != Some("dat") {
+            if path.extension().and_then(|e| e.to_str()) != Some(extension) {
                 continue;
             }
             if let Some(uuid) = path.file_stem().and_then(|s| s.to_str()).and_then(|s| Uuid::parse_str(s).ok()) {
@@ -113,7 +114,7 @@ fn list_store_files(store_dir: &Path) -> anyhow::Result<Vec<(String, PathBuf)>> 
     Ok(files)
 }
 
-fn read_nbt(path: &Path) -> anyhow::Result<Compound> {
+pub(super) fn read_nbt(path: &Path) -> anyhow::Result<Compound> {
     let bytes = std::fs::read(path)?;
 
     let bytes = if bytes.starts_with(&[0x1f, 0x8b]) {
@@ -304,7 +305,7 @@ fn uuid(value: &NbtValue) -> Option<String> {
     .map(|uuid| uuid.to_string())
 }
 
-fn as_str(value: &NbtValue) -> Option<&str> {
+pub(super) fn as_str(value: &NbtValue) -> Option<&str> {
     match value {
         NbtValue::String(s) => Some(s),
         _ => None,
@@ -328,15 +329,23 @@ fn string(nbt: &Compound, key: &str) -> String {
 }
 
 /// Integer of a key, 0 if absent (PocketBase has no null number either).
-fn int(nbt: &Compound, key: &str) -> i64 {
+pub(super) fn int(nbt: &Compound, key: &str) -> i64 {
     nbt.get(key).and_then(as_int).unwrap_or_default()
 }
 
-fn compound<'a>(nbt: &'a Compound, key: &str) -> Option<&'a Compound> {
+pub(super) fn compound<'a>(nbt: &'a Compound, key: &str) -> Option<&'a Compound> {
     match nbt.get(key) {
         Some(NbtValue::Compound(c)) => Some(c),
         _ => None,
     }
+}
+
+/// Entries of a compound that are compounds themselves.
+pub(super) fn child_compounds(nbt: &Compound) -> impl Iterator<Item = (&str, &Compound)> {
+    nbt.iter().filter_map(|(key, value)| match value {
+        NbtValue::Compound(c) => Some((key.as_str(), c)),
+        _ => None,
+    })
 }
 
 fn list<'a>(nbt: &'a Compound, key: &str) -> &'a [NbtValue] {

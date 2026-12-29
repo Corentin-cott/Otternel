@@ -193,6 +193,55 @@ pub struct CobblemonPokemon {
     pub active_mark: String,
 }
 
+/// Stats of a Cobblemon player on a server (PocketBase `cobblemon_stats`), without its `server` and
+/// `player` relations: those are added by the repository.
+///
+/// Each part comes from a different file. The fields of a `None` part are not serialized, so an
+/// unreadable file never resets what is already saved.
+#[derive(Debug, Clone, PartialEq, Serialize, Default)]
+pub struct CobblemonTrainerStats {
+    #[serde(flatten)]
+    pub trainer: Option<CobblemonTrainerData>,
+    #[serde(flatten)]
+    pub pokedex: Option<CobblemonPokedex>,
+    /// JSON: `{ counter: value }`, the `cobblemon:*` Minecraft stats. They only exist since
+    /// Cobblemon 1.7, so they can be lower than the totals of `trainer`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub counters: Option<serde_json::Value>,
+}
+
+/// Totals since the player's first connection.
+#[derive(Debug, Clone, PartialEq, Serialize, Default)]
+pub struct CobblemonTrainerData {
+    pub captures: i64,
+    pub shiny_captures: i64,
+    /// Since Cobblemon 1.8.
+    pub alpha_captures: i64,
+    pub evolutions: i64,
+    pub trades: i64,
+    pub eggs_hatched: i64,
+    /// Since Cobblemon 1.8.
+    pub tms_learned: i64,
+    pub battles_won: i64,
+    pub battles_won_pvp: i64,
+    pub battles_won_wild: i64,
+    pub battles_won_npc: i64,
+    /// JSON: `{ type: count }`.
+    pub captures_by_type: serde_json::Value,
+    /// JSON: `{ species: count }`.
+    pub defeated_by_species: serde_json::Value,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Default)]
+pub struct CobblemonPokedex {
+    /// Number of species seen, caught ones included.
+    pub pokedex_seen: i64,
+    pub pokedex_caught: i64,
+    /// JSON: `{ species: { status, shiny_seen, forms: { form: status }, highest_level? } }`, where
+    /// `status` is `seen` or `caught`.
+    pub pokedex: serde_json::Value,
+}
+
 /// A player account (PocketBase `players` collection).
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct Player {

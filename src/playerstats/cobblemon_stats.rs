@@ -1,16 +1,19 @@
-use crate::db::models::{CobblemonPokemon, Server};
+use crate::db::models::{CobblemonPokedex, CobblemonPokemon, CobblemonTrainerData, CobblemonTrainerStats, Server};
 use crate::db::repository_default::Database;
 use crate::helper;
 use crate::playerstats::cobblemon_save::{CobblemonWorld, read_world};
+use crate::playerstats::cobblemon_trainer::read_trainers;
 use anyhow::{Context, bail};
 use colored::Colorize;
 use log::{debug, error, info, warn};
-use serde_json::Value;
+use serde::Serialize;
+use serde_json::{Map, Value};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 /// Columns without which a Pokemon could not be found again at the next sync, or would be useless
-const REQUIRED_FIELDS: &[&str] = &["server", "player", "pokemon_uuid", "species", "level", "location", "box", "slot"];
+const POKEMON_REQUIRED_FIELDS: &[&str] = &["server", "player", "pokemon_uuid", "species", "level", "location", "box", "slot"];
+const STATS_REQUIRED_FIELDS: &[&str] = &["server", "player"];
 
 /// Changes to apply to the `cobblemon_pokemon` records of a server
 #[derive(Debug, Default, PartialEq)]
@@ -36,10 +39,21 @@ struct SyncReport {
     complete: bool,
 }
 
-/// Enregistre les Pokémon (équipe et PC) des joueurs de chaque serveur Cobblemon.
+#[derive(Debug, Default)]
+struct StatsReport {
+    trainers: usize,
+    created: usize,
+    updated: usize,
+    failed: usize,
+    /// Files or folders that could not be read: the stats they contain are left unchanged
+    unreadable: usize,
+}
+
+/// Enregistre les Pokémon (équipe et PC) et les stats des joueurs de chaque serveur Cobblemon.
 ///
-/// Un serveur est synchronisé si le dossier `pokemon` de son monde est monté dans
-/// `<COBBLEMON_FOLDER>/<server_id>/pokemon` (`/cobblemon` par défaut). Bloquant.
+/// Un serveur est synchronisé si les dossiers `pokemon`, `pokedex` et `cobblemonplayerdata` de son
+/// monde sont montés dans `<COBBLEMON_FOLDER>/<server_id>/` (`/cobblemon` par défaut). Les compteurs
+/// viennent de `/stats/<server_id>/`, comme pour les stats Minecraft. Bloquant.
 pub fn sync_cobblemon_to_db() -> anyhow::Result<()> {
     let Some(db) = helper::open_database::open_db_from_env() else {
         bail!("Could not load DB configuration");
@@ -61,7 +75,15 @@ pub fn sync_cobblemon_to_db() -> anyhow::Result<()> {
             Ok(report) => info!("Cobblemon sync of {}: {:?}", server.name.green().bold(), report),
             Err(e) => error!("Cobblemon sync of {} failed: {:#}", server.name.red().bold(), e),
         }
-        send_report(&server, &result);
+
+        // Independent from the Pokemon: one can fail without the other
+        let stats_result = sync_stats(&db, &server, &folder, &Path::new("/stats").join(&server.id));
+        match &stats_result {
+            Ok(report) => info!("Cobblemon stats of {}: {:?}", server.name.green().bold(), report),
+            Err(e) => error!("Cobblemon stats of {} failed: {:#}", server.name.red().bold(), e),
+        }
+
+        send_report(&server, &result, &stats_result);
     }
 
     Ok(())
@@ -76,7 +98,7 @@ fn is_cobblemon(server: &Server) -> bool {
 
 fn sync_server(db: &Database, server: &Server, pokemon_dir: &Path) -> anyhow::Result<SyncReport> {
     let fields = db.get_cobblemon_pokemon_fields().context("collection cobblemon_pokemon")?;
-    check_fields(&fields)?;
+    check_fields("cobblemon_pokemon", POKEMON_REQUIRED_FIELDS, &CobblemonPokemon::default(), &fields)?;
 
     let world = read_world(pokemon_dir)?;
     for warning in &world.warnings {
@@ -111,16 +133,74 @@ fn sync_server(db: &Database, server: &Server, pokemon_dir: &Path) -> anyhow::Re
     Ok(report)
 }
 
-fn check_fields(fields: &HashSet<String>) -> anyhow::Result<()> {
-    let missing: Vec<_> = REQUIRED_FIELDS.iter().copied().filter(|f| !fields.contains(*f)).collect();
-    if !missing.is_empty() {
-        bail!("missing fields in cobblemon_pokemon: {}", missing.join(", "));
+/// Inserts or updates the stats of every player. Nothing is ever deleted.
+fn sync_stats(db: &Database, server: &Server, cobblemon_dir: &Path, stats_dir: &Path) -> anyhow::Result<StatsReport> {
+    let fields = db.get_cobblemon_stats_fields().context("collection cobblemon_stats")?;
+    check_fields("cobblemon_stats", STATS_REQUIRED_FIELDS, &all_stats(), &fields)?;
+
+    let trainers = read_trainers(cobblemon_dir, stats_dir);
+    for warning in &trainers.warnings {
+        warn!("Cobblemon stats of {}: {}", server.name.yellow().bold(), warning);
     }
 
-    if let Ok(Value::Object(all)) = serde_json::to_value(CobblemonPokemon::default()) {
+    let mut report = StatsReport { unreadable: trainers.warnings.len(), ..Default::default() };
+    let existing = db.get_cobblemon_stats(&server.id)?;
+
+    for (player_uuid, stats) in &trainers.players {
+        if *stats == CobblemonTrainerStats::default() {
+            continue; // Nothing could be read
+        }
+
+        let player_id = match db.add_player_if_not_exist("minecraft", player_uuid.clone()) {
+            Ok(id) => id,
+            Err(e) => {
+                warn!("Could not find or add minecraft player {}: {}", player_uuid.yellow().bold(), e);
+                report.failed += 1;
+                continue;
+            }
+        };
+        let Some(row) = to_row(&server.id, &player_id, stats, &fields) else { continue };
+        report.trainers += 1;
+
+        let result = match existing.iter().find(|record| text(record, "player") == player_id) {
+            Some(record) => {
+                let changes = changed_fields(&row, record);
+                if changes.is_empty() {
+                    continue;
+                }
+                db.update_cobblemon_stats(text(record, "id"), &Value::Object(changes)).map(|_| report.updated += 1)
+            }
+            None => db.create_cobblemon_stats(&row).map(|_| report.created += 1),
+        };
+        if let Err(e) = result {
+            warn!("Failed to save cobblemon stats of player {}: {}", player_uuid.yellow().bold(), e);
+            report.failed += 1;
+        }
+    }
+
+    Ok(report)
+}
+
+/// Stats with every part, to list all the fields.
+fn all_stats() -> CobblemonTrainerStats {
+    CobblemonTrainerStats {
+        trainer: Some(CobblemonTrainerData::default()),
+        pokedex: Some(CobblemonPokedex::default()),
+        counters: Some(Value::Null),
+    }
+}
+
+/// Checks that a collection has the required fields, and logs the fields of `model` it does not have.
+fn check_fields(collection: &str, required: &[&str], model: &impl Serialize, fields: &HashSet<String>) -> anyhow::Result<()> {
+    let missing: Vec<_> = required.iter().copied().filter(|f| !fields.contains(*f)).collect();
+    if !missing.is_empty() {
+        bail!("missing fields in {}: {}", collection, missing.join(", "));
+    }
+
+    if let Ok(Value::Object(all)) = serde_json::to_value(model) {
         let ignored: Vec<_> = all.keys().filter(|f| !fields.contains(*f)).cloned().collect();
         if !ignored.is_empty() {
-            warn!("Fields not in cobblemon_pokemon, not saved: {}", ignored.join(", "));
+            warn!("Fields not in {}, not saved: {}", collection, ignored.join(", "));
         }
     }
     Ok(())
@@ -148,9 +228,9 @@ fn build_rows(db: &Database, server: &Server, world: &CobblemonWorld, fields: &H
     rows
 }
 
-/// Record of a Pokemon, with only the fields that exist in the collection.
-fn to_row(server_id: &str, player_id: &str, pokemon: &CobblemonPokemon, fields: &HashSet<String>) -> Option<Value> {
-    let Ok(Value::Object(mut row)) = serde_json::to_value(pokemon) else {
+/// Record of a Pokemon or of the stats of a player, with only the fields that exist in the collection.
+fn to_row(server_id: &str, player_id: &str, model: &impl Serialize, fields: &HashSet<String>) -> Option<Value> {
+    let Ok(Value::Object(mut row)) = serde_json::to_value(model) else {
         return None;
     };
     row.insert("server".into(), server_id.into());
@@ -179,13 +259,7 @@ fn plan_sync(rows: &[Value], existing: &[Value]) -> SyncPlan {
             continue;
         };
 
-        let changes: serde_json::Map<String, Value> = row
-            .as_object()
-            .into_iter()
-            .flatten()
-            .filter(|(field, value)| record.get(field.as_str()) != Some(*value))
-            .map(|(field, value)| (field.clone(), value.clone()))
-            .collect();
+        let changes = changed_fields(row, record);
         if !changes.is_empty() {
             plan.update.push((text(record, "id").to_string(), Value::Object(changes)));
         }
@@ -194,6 +268,16 @@ fn plan_sync(rows: &[Value], existing: &[Value]) -> SyncPlan {
     // What is left was released or traded
     plan.delete.extend(known.values().map(|record| text(record, "id").to_string()));
     plan
+}
+
+/// Fields of `row` that differ in the existing record.
+fn changed_fields(row: &Value, record: &Value) -> Map<String, Value> {
+    row.as_object()
+        .into_iter()
+        .flatten()
+        .filter(|(field, value)| record.get(field.as_str()) != Some(*value))
+        .map(|(field, value)| (field.clone(), value.clone()))
+        .collect()
 }
 
 fn key(record: &Value) -> (&str, &str) {
@@ -237,8 +321,8 @@ fn apply(db: &Database, plan: &SyncPlan, report: &mut SyncReport) {
     }
 }
 
-fn send_report(server: &Server, result: &anyhow::Result<SyncReport>) {
-    let (supertext, success) = match result {
+fn send_report(server: &Server, result: &anyhow::Result<SyncReport>, stats_result: &anyhow::Result<StatsReport>) {
+    let (mut supertext, mut success) = match result {
         Ok(r) => {
             let mut supertext = format!(
                 "{} Pokémon pour {} dresseurs.\n{} ajoutés, {} modifiés, {} supprimés.",
@@ -257,6 +341,20 @@ fn send_report(server: &Server, result: &anyhow::Result<SyncReport>) {
         }
         Err(e) => (format!("Échec : {e}"), false),
     };
+
+    match stats_result {
+        Ok(r) => {
+            supertext.push_str(&format!("\nStats de {} dresseurs : {} ajoutées, {} modifiées.", r.trainers, r.created, r.updated));
+            if r.failed > 0 || r.unreadable > 0 {
+                supertext.push_str(&format!("\nStats : {} erreurs, {} fichiers illisibles.", r.failed, r.unreadable));
+                success = false;
+            }
+        }
+        Err(e) => {
+            supertext.push_str(&format!("\nÉchec des stats : {e}"));
+            success = false;
+        }
+    }
 
     if let Err(e) = helper::webhook_discord::send_discord_embed(
         "otternel",
@@ -333,17 +431,34 @@ mod tests {
     }
 
     #[test]
+    fn unknown_stats_are_not_overwritten() {
+        let fields = HashSet::from(["server", "player", "captures", "pokedex_seen", "counters"].map(String::from));
+        let mut stats = all_stats();
+        stats.counters = None;
+        stats.trainer.as_mut().unwrap().captures = 12;
+
+        let row = to_row("s1", "p1", &stats, &fields).unwrap();
+        let record = json!({
+            "id": "r1", "server": "s1", "player": "p1", "captures": 10, "pokedex_seen": 0, "counters": { "released": 7 }
+        });
+        assert_eq!(Value::Object(changed_fields(&row, &record)), json!({ "captures": 12 }));
+    }
+
+    #[test]
     fn checks_the_collection() {
         let mut fields = all_fields();
-        assert!(check_fields(&fields).is_ok());
+        let check = |fields: &HashSet<String>| {
+            check_fields("cobblemon_pokemon", POKEMON_REQUIRED_FIELDS, &CobblemonPokemon::default(), fields)
+        };
+        assert!(check(&fields).is_ok());
 
         // Optional field: accepted, and never sent
         fields.remove("minted_nature");
-        assert!(check_fields(&fields).is_ok());
+        assert!(check(&fields).is_ok());
         let row = to_row("s1", "p1", &CobblemonPokemon::default(), &fields).unwrap();
         assert!(row.get("minted_nature").is_none() && row["location"] == "party");
 
         fields.remove("pokemon_uuid");
-        assert!(check_fields(&fields).unwrap_err().to_string().contains("pokemon_uuid"));
+        assert!(check(&fields).unwrap_err().to_string().contains("pokemon_uuid"));
     }
 }
