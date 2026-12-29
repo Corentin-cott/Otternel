@@ -1,4 +1,3 @@
-use crate::playerstats::cobblemon_stats;
 use serde_json::Value;
 use std::collections::HashMap;
 use colored::Colorize;
@@ -84,29 +83,6 @@ pub async fn sync_mc_stats_to_db() -> anyhow::Result<()> {
 }
 
 async fn process_and_save_stats(db: &crate::db::repository_default::Database, server: &crate::db::models::Server, stats_map: HashMap<String, Value>) -> anyhow::Result<()> {
-    let container = server.container.as_deref();
-    let world_name = server.world_name.as_deref();
-
-    let mut total_cobblemon_pokemon = 0;
-    let mut total_cobblemon_trainer = 0;
-
-    // Cobblemon still uses Docker Fetcher for now as it's a different logic
-    if let (Some(c), Some(w)) = (container, world_name) {
-        match cobblemon_stats::fetch_cobblemon_stats(&server.id, c, w).await {
-            Ok((pokemon, trainers)) => {
-                total_cobblemon_pokemon = pokemon;
-                total_cobblemon_trainer = trainers;
-            }
-            Err(e) => {
-                    debug!(
-                    "Failed to fetch cobblemon stats for server {}: {}",
-                    server.name.yellow().bold(),
-                    e.to_string().yellow().bold()
-                );
-            }
-        }
-    }
-
     trace!("Stats Map : {:?}", stats_map);
 
     let mut saved_count = 0; // Count number of playerstats saved
@@ -191,14 +167,7 @@ async fn process_and_save_stats(db: &crate::db::repository_default::Database, se
     };
 
     // Supertext
-    let mut embed_supertext: String = format!("Enregistrement de {} joueurs sur {}", saved_count, total_players);
-
-    if total_cobblemon_pokemon > 0 && total_cobblemon_trainer > 0 {
-        embed_supertext.push_str(&format!(
-            "\nEnregistrement de {} pokemon pour {} dresseur.",
-            total_cobblemon_pokemon, total_cobblemon_trainer
-        ));
-    }
+    let embed_supertext: String = format!("Enregistrement de {} joueurs sur {}", saved_count, total_players);
 
     if let Err(e) = helper::webhook_discord::send_discord_embed(
         "otternel",

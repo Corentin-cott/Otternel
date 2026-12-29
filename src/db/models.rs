@@ -137,30 +137,60 @@ pub struct PalworldPlayerStats {
     pub pal_summary: Option<serde_json::Value>,
 }
 
-/// A single captured Pokemon (PocketBase `captured_pokemons`). Each record is
-/// distinct (keyed only by its own id, not by `pokemon_uuid`).
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
-pub struct CapturedPokemon {
-    pub id: String,
-    pub pokemon_name: String,
-    pub form: Option<String>,
-    pub gender: Option<String>,
-    pub nickname: Option<String>,
-    pub level: Option<i32>,
-    pub pokemon_uuid: Option<String>,
-    pub original_owner_uuid: Option<String>,
-    pub is_shiny: Option<bool>,
+/// Where a Pokemon is stored.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum PokemonLocation {
+    #[default]
+    Party,
+    Pc,
 }
 
-/// A player's Pokemon party on a server (PocketBase `pokemon_players`).
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
-pub struct PokemonPlayer {
-    pub id: String,
-    /// Relation id -> `servers`.
-    pub server: String,
-    pub player_uuid: String,
-    /// Relation ids -> `captured_pokemons`.
-    pub party: Vec<String>,
+/// A Pokemon owned by a Cobblemon player (PocketBase `cobblemon_pokemon`), without its `server` and
+/// `player` relations: those are added by the repository. One record per Pokemon.
+///
+/// Field names are the column names. Nothing is optional because PocketBase stores an absent text,
+/// number or bool as `""`, `0` or `false`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct CobblemonPokemon {
+    /// Unique for a player, but not for a server: copied Pokemon keep the same UUID.
+    pub pokemon_uuid: String,
+    /// Namespaced id, e.g. `cobblemon:pikachu`.
+    pub species: String,
+    pub form: String,
+    /// `MALE`, `FEMALE` or `GENDERLESS`.
+    pub gender: String,
+    pub nickname: String,
+    pub level: i64,
+    pub experience: i64,
+    pub friendship: i64,
+    pub location: PokemonLocation,
+    /// PC box, from 1 as displayed in game. 0 for the party.
+    pub r#box: u32,
+    /// Empty when the box was never renamed.
+    pub box_name: String,
+    /// Slot in the party or in the box, from 1.
+    pub slot: u32,
+    pub nature: String,
+    /// Nature given by a mint, which replaces the effects of `nature`.
+    pub minted_nature: String,
+    pub ability: String,
+    pub ball: String,
+    pub tera_type: String,
+    pub held_item: String,
+    /// UUID of the first owner (or a name for a non-player trainer).
+    pub original_trainer: String,
+    pub is_shiny: bool,
+    pub is_alpha: bool,
+    /// JSON: `{ base: { stat: value }, hyper_trained: { stat: value } }`.
+    pub ivs: serde_json::Value,
+    /// JSON: `{ stat: value }`.
+    pub evs: serde_json::Value,
+    /// JSON: `[{ name, raised_pp_stages }]`.
+    pub moves: serde_json::Value,
+    /// JSON: `[mark id]`.
+    pub marks: serde_json::Value,
+    pub active_mark: String,
 }
 
 /// A player account (PocketBase `players` collection).
