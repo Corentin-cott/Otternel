@@ -27,6 +27,8 @@ services:
       - /opt/docker/minecraft/prominenceII/data/world/stats:/stats/262l4170w3h42f6:ro
       - /opt/docker/minecraft/dragonblocknovea/data/world/stats:/stats/sq96968626u727x:ro
       - /opt/docker/palworld/palworld_vanilla/data/Pal/Saved/SaveGames/0/86150974C2A144B79C51A0354CCBE1FD:/stats/56sqxlqy677n5ch:ro
+      # Read only Cobblemon
+      - /opt/docker/minecraft/cobblemon_lm_s2/data/world/pokemon:/cobblemon/0xdb9tq8h19hapc/pokemon:ro
     extra_hosts:
       - "host.docker.internal:host-gateway"
     networks:
