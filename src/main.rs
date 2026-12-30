@@ -125,6 +125,13 @@ async fn periodic_playerstats_fetch() {
         error!("{e}");
     }
 
+    // Launch cobblemon pokemon sync. Its embeds are sent per server
+    match task::spawn_blocking(playerstats::cobblemon_stats::sync_cobblemon_to_db).await {
+        Ok(Ok(())) => {}
+        Ok(Err(e)) => error!("Erreur sync_cobblemon_to_db: {e:?}"),
+        Err(e) => error!("sync_cobblemon_to_db panicked: {e}"),
+    }
+
     // Launch palworld player stats
     if let Err(e) = playerstats::palworld_stats::sync_palworld_stats_to_db().await {
         error!("Erreur sync_palworld_stats_to_db: {e:?}");

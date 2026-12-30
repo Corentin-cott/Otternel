@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::sync::Mutex;
 
 use log::debug;
@@ -209,6 +210,54 @@ impl Database {
             .cloned()
             .unwrap_or_default();
         Ok(items)
+    }
+
+    /// Lists every record matching `filter`, whatever their number (PocketBase
+    /// returns them page by page).
+    pub fn list_all_records(&self, collection: &str, filter: &str) -> Result<Vec<Value>, DbError> {
+        const PER_PAGE: usize = 500;
+
+        let mut records = Vec::new();
+        for page in 1.. {
+            let items = self.list_records(
+                collection,
+                &[
+                    ("filter", filter),
+                    ("sort", "id"), // Stable order between pages
+                    ("perPage", &PER_PAGE.to_string()),
+                    ("page", &page.to_string()),
+                    ("skipTotal", "1"),
+                ],
+            )?;
+            let last_page = items.len() < PER_PAGE;
+            records.extend(items);
+            if last_page {
+                break;
+            }
+        }
+        Ok(records)
+    }
+
+    /// Names of the fields of a collection.
+    ///
+    /// # Errors
+    /// Returns [`DbError::NotFound`] if the collection does not exist.
+    pub fn get_collection_fields(&self, collection: &str) -> Result<HashSet<String>, DbError> {
+        let url = format!("{}/api/collections/{}", self.base_url, collection);
+        let json = match self.send_with_auth(|token| ureq::get(&url).set("Authorization", token).call()) {
+            Err(DbError::Api { status: 404, .. }) => return Err(DbError::NotFound),
+            other => other?,
+        };
+
+        json.get("fields")
+            .and_then(|v| v.as_array())
+            .map(|fields| {
+                fields
+                    .iter()
+                    .filter_map(|f| f.get("name").and_then(|n| n.as_str()).map(String::from))
+                    .collect()
+            })
+            .ok_or_else(|| DbError::Decode(format!("no fields in collection {collection}")))
     }
 
     /// Returns the first record matching `filter`, or `None`.

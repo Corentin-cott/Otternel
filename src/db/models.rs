@@ -137,30 +137,109 @@ pub struct PalworldPlayerStats {
     pub pal_summary: Option<serde_json::Value>,
 }
 
-/// A single captured Pokemon (PocketBase `captured_pokemons`). Each record is
-/// distinct (keyed only by its own id, not by `pokemon_uuid`).
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
-pub struct CapturedPokemon {
-    pub id: String,
-    pub pokemon_name: String,
-    pub form: Option<String>,
-    pub gender: Option<String>,
-    pub nickname: Option<String>,
-    pub level: Option<i32>,
-    pub pokemon_uuid: Option<String>,
-    pub original_owner_uuid: Option<String>,
-    pub is_shiny: Option<bool>,
+/// Where a Pokemon is stored.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum PokemonLocation {
+    #[default]
+    Party,
+    Pc,
 }
 
-/// A player's Pokemon party on a server (PocketBase `pokemon_players`).
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
-pub struct PokemonPlayer {
-    pub id: String,
-    /// Relation id -> `servers`.
-    pub server: String,
-    pub player_uuid: String,
-    /// Relation ids -> `captured_pokemons`.
-    pub party: Vec<String>,
+/// A Pokemon owned by a Cobblemon player (PocketBase `cobblemon_pokemon`), without its `server` and
+/// `player` relations: those are added by the repository. One record per Pokemon.
+///
+/// Field names are the column names. Nothing is optional because PocketBase stores an absent text,
+/// number or bool as `""`, `0` or `false`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct CobblemonPokemon {
+    /// Unique for a player, but not for a server: copied Pokemon keep the same UUID.
+    pub pokemon_uuid: String,
+    /// Namespaced id, e.g. `cobblemon:pikachu`.
+    pub species: String,
+    pub form: String,
+    /// `MALE`, `FEMALE` or `GENDERLESS`.
+    pub gender: String,
+    pub nickname: String,
+    pub level: i64,
+    pub experience: i64,
+    pub friendship: i64,
+    pub location: PokemonLocation,
+    /// PC box, from 1 as displayed in game. 0 for the party.
+    pub r#box: u32,
+    /// Empty when the box was never renamed.
+    pub box_name: String,
+    /// Slot in the party or in the box, from 1.
+    pub slot: u32,
+    pub nature: String,
+    /// Nature given by a mint, which replaces the effects of `nature`.
+    pub minted_nature: String,
+    pub ability: String,
+    pub ball: String,
+    pub tera_type: String,
+    pub held_item: String,
+    /// UUID of the first owner (or a name for a non-player trainer).
+    pub original_trainer: String,
+    pub is_shiny: bool,
+    pub is_alpha: bool,
+    /// JSON: `{ base: { stat: value }, hyper_trained: { stat: value } }`.
+    pub ivs: serde_json::Value,
+    /// JSON: `{ stat: value }`.
+    pub evs: serde_json::Value,
+    /// JSON: `[{ name, raised_pp_stages }]`.
+    pub moves: serde_json::Value,
+    /// JSON: `[mark id]`.
+    pub marks: serde_json::Value,
+    pub active_mark: String,
+}
+
+/// Stats of a Cobblemon player on a server (PocketBase `cobblemon_stats`), without its `server` and
+/// `player` relations: those are added by the repository.
+///
+/// Each part comes from a different file. The fields of a `None` part are not serialized, so an
+/// unreadable file never resets what is already saved.
+#[derive(Debug, Clone, PartialEq, Serialize, Default)]
+pub struct CobblemonTrainerStats {
+    #[serde(flatten)]
+    pub trainer: Option<CobblemonTrainerData>,
+    #[serde(flatten)]
+    pub pokedex: Option<CobblemonPokedex>,
+    /// JSON: `{ counter: value }`, the `cobblemon:*` Minecraft stats. They only exist since
+    /// Cobblemon 1.7, so they can be lower than the totals of `trainer`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub counters: Option<serde_json::Value>,
+}
+
+/// Totals since the player's first connection.
+#[derive(Debug, Clone, PartialEq, Serialize, Default)]
+pub struct CobblemonTrainerData {
+    pub captures: i64,
+    pub shiny_captures: i64,
+    /// Since Cobblemon 1.8.
+    pub alpha_captures: i64,
+    pub evolutions: i64,
+    pub trades: i64,
+    pub eggs_hatched: i64,
+    /// Since Cobblemon 1.8.
+    pub tms_learned: i64,
+    pub battles_won: i64,
+    pub battles_won_pvp: i64,
+    pub battles_won_wild: i64,
+    pub battles_won_npc: i64,
+    /// JSON: `{ type: count }`.
+    pub captures_by_type: serde_json::Value,
+    /// JSON: `{ species: count }`.
+    pub defeated_by_species: serde_json::Value,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Default)]
+pub struct CobblemonPokedex {
+    /// Number of species seen, caught ones included.
+    pub pokedex_seen: i64,
+    pub pokedex_caught: i64,
+    /// JSON: `{ species: { status, shiny_seen, forms: { form: status }, highest_level? } }`, where
+    /// `status` is `seen` or `caught`.
+    pub pokedex: serde_json::Value,
 }
 
 /// A player account (PocketBase `players` collection).

@@ -13,9 +13,25 @@ services:
       # Read only server logs
       - /opt/docker/minecraft/la_vanilla_s4/data/logs:/serverlog/499m2bs21q0xa52:ro
       - /opt/docker/minecraft/isle_of_berk/data/logs:/serverlog/72gty67zb339942:ro
+      - /opt/docker/minecraft/creatif/data/logs:/serverlog/2hw30k2io9y17k1:ro
+      - /opt/docker/minecraft/la_vanilla_s1/data/logs:/serverlog/s6lc2ysxpd9d902:ro
+      - /opt/docker/minecraft/minecolonies_origins/data/logs:/serverlog/3ib939sy68rb1dv:ro
+      - /opt/docker/minecraft/prominenceII/data/logs:/serverlog/262l4170w3h42f6:ro
+      - /opt/docker/palworld/palworld_vanilla/otternel-logs:/serverlog/56sqxlqy677n5ch:ro
+      - /opt/docker/minecraft/dragonblocknovea/data/logs:/serverlog/sq96968626u727x:ro
       # Read only server stats
       - /opt/docker/minecraft/isle_of_berk/data/world/stats:/stats/72gty67zb339942/:ro
       - /opt/docker/minecraft/la_vanilla_s4/data/world/players/stats:/stats/499m2bs21q0xa52/:ro
+      - /opt/docker/minecraft/creatif/data/world/players/stats:/stats/2hw30k2io9y17k1/:ro
+      - /opt/docker/minecraft/la_vanilla_s1/data/world/players/stats:/stats/s6lc2ysxpd9d902:ro
+      - /opt/docker/minecraft/prominenceII/data/world/stats:/stats/262l4170w3h42f6:ro
+      - /opt/docker/minecraft/dragonblocknovea/data/world/stats:/stats/sq96968626u727x:ro
+      - /opt/docker/palworld/palworld_vanilla/data/Pal/Saved/SaveGames/0/86150974C2A144B79C51A0354CCBE1FD:/stats/56sqxlqy677n5ch:ro
+      # Read only Cobblemon
+      - /opt/docker/minecraft/cobblemon_lm_s2/data/world/pokemon:/cobblemon/0xdb9tq8h19hapc/pokemon:ro
+      - /opt/docker/minecraft/cobblemon_lm_s2/data/world/pokedex:/cobblemon/0xdb9tq8h19hapc/pokedex:ro
+      - /opt/docker/minecraft/cobblemon_lm_s2/data/world/cobblemonplayerdata:/cobblemon/0xdb9tq8h19hapc/cobblemonplayerdata:ro
+      - /opt/docker/minecraft/cobblemon_lm_s2/data/world/stats:/stats/0xdb9tq8h19hapc:ro
     extra_hosts:
       - "host.docker.internal:host-gateway"
     networks:
