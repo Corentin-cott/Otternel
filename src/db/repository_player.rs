@@ -1,7 +1,7 @@
 use colored::Colorize;
 use log::{debug, info, warn};
 use serde::Deserialize;
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 
 use crate::db::models::{PalworldPlayerStats, PlayerConnectionLog};
 use crate::helper;
@@ -293,7 +293,8 @@ impl Database {
     // ===========================
 
     /// Inserts or updates a player's stats for a server, keyed on
-    /// `(server, account_id)`.
+    /// `(server, account_id)`. Returns the record as it was before the update,
+    /// or `None` if the player had no stats yet.
     #[allow(clippy::too_many_arguments)]
     pub fn add_or_update_playerstats(
         &self,
@@ -313,7 +314,7 @@ impl Database {
         items_crafted: Option<Value>,
         items_broken: Option<Value>,
         achievements: Option<Value>,
-    ) -> Result<(), DbError> {
+    ) -> Result<Option<Value>, DbError> {
         let body = json!({
             "server": server_id,
             "account_id": account_id,
@@ -334,13 +335,64 @@ impl Database {
         });
 
         let filter = format!("server='{}' && account_id='{}'", server_id, account_id);
-        match self.find_first("players_stats", &filter)? {
+        let previous = self.find_first("players_stats", &filter)?;
+        match &previous {
             Some(existing) => {
                 let id = existing.get("id").and_then(|v| v.as_str()).unwrap_or_default();
                 self.update_record("players_stats", id, &body)?;
             }
             None => {
                 self.create_record("players_stats", &body)?;
+            }
+        }
+        Ok(previous)
+    }
+
+    // ===========================
+    // players_stats_daily
+    // ===========================
+
+    /// Checks that the `players_stats_daily` collection can be read and has a
+    /// `created` field (PocketBase rejects a filter on an unknown field).
+    pub fn check_daily_playerstats(&self) -> Result<(), DbError> {
+        self.list_records("players_stats_daily", &[("filter", "created!=''"), ("perPage", "1")])?;
+        Ok(())
+    }
+
+    /// Adds `gained` to a player's stats of the current day: their record
+    /// created since `day_start` (UTC, in PocketBase's date format), or a new
+    /// one. Each field is a counter or a `{ id: count }` object.
+    pub fn add_to_daily_playerstats(
+        &self,
+        server_id: &str,
+        account_id: &str,
+        day_start: &str,
+        gained: &Map<String, Value>,
+    ) -> Result<(), DbError> {
+        let filter = format!(
+            "server='{}' && account_id='{}' && created>='{}'",
+            server_id, account_id, day_start
+        );
+        let existing = self.find_first("players_stats_daily", &filter)?;
+
+        let mut body = json!({
+            "server": server_id,
+            "account_id": account_id,
+        });
+        for (field, amount) in gained {
+            let already = existing.as_ref().and_then(|e| e.get(field)).unwrap_or(&Value::Null);
+            body[field] = add_stats(already, amount);
+        }
+
+        let saved = match existing.as_ref().and_then(|e| e.get("id")).and_then(|v| v.as_str()) {
+            Some(id) => self.update_record("players_stats_daily", id, &body)?,
+            None => self.create_record("players_stats_daily", &body)?,
+        };
+
+        // PocketBase silently ignores the fields a collection does not have
+        for field in gained.keys() {
+            if saved.get(field).is_none() {
+                warn!("Field '{}' is missing in players_stats_daily: it was not saved", field.yellow().bold());
             }
         }
         Ok(())
@@ -422,5 +474,37 @@ impl Database {
             }
             None => Ok(false),
         }
+    }
+}
+
+/// Adds two stats: counters, or `{ id: count }` objects id by id.
+fn add_stats(already: &Value, gained: &Value) -> Value {
+    match gained {
+        Value::Object(gained) => {
+            let mut total = already.as_object().cloned().unwrap_or_default();
+            for (id, count) in gained {
+                let sum = add_stats(total.get(id).unwrap_or(&Value::Null), count);
+                total.insert(id.clone(), sum);
+            }
+            Value::Object(total)
+        }
+        _ => json!(already.as_i64().unwrap_or(0) + gained.as_i64().unwrap_or(0)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn adds_counters_and_details() {
+        assert_eq!(add_stats(&json!(5), &json!(3)), json!(8));
+        assert_eq!(add_stats(&Value::Null, &json!(3)), json!(3));
+        assert_eq!(
+            add_stats(&json!({ "zombie": 2, "cow": 1 }), &json!({ "zombie": 3, "pig": 4 })),
+            json!({ "zombie": 5, "cow": 1, "pig": 4 })
+        );
+        assert_eq!(add_stats(&Value::Null, &json!({ "pig": 4 })), json!({ "pig": 4 }));
+        assert_eq!(add_stats(&json!({ "cow": 1 }), &json!({})), json!({ "cow": 1 }));
     }
 }
